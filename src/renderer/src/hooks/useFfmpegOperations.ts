@@ -242,7 +242,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
       console.log(fullCommandLine);
       appendLastCommandsLog(fullCommandLine);
 
-      const result = await runFfmpegConcat({ ffmpegArgs, concatTxt, totalDuration, onProgress });
+      const result = await runFfmpegConcat({ ffmpegArgs, concatTxt, totalDuration, onProgress, outputPaths: [outPath] });
       logStdoutStderr(result);
 
       await transferTimestamps({ inPath: metadataFromPath, outPath, treatInputFileModifiedTimeAsStart, treatOutputFileModifiedTimeAsStart, duration: totalDuration });
@@ -501,7 +501,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
     ];
 
     appendFfmpegCommandLog(ffmpegArgs);
-    const result = await runFfmpegWithProgress({ ffmpegArgs, duration: cutDuration, onProgress });
+    const result = await runFfmpegWithProgress({ ffmpegArgs, duration: cutDuration, onProgress, outputPaths: [outPath] });
     logStdoutStderr(result);
 
     await transferTimestamps({ inPath: filePath, outPath, cutFrom, cutTo, treatInputFileModifiedTimeAsStart, duration: isDurationValid(fileDuration) ? fileDuration : undefined, treatOutputFileModifiedTimeAsStart });
@@ -571,7 +571,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
     ];
 
     appendFfmpegCommandLog(ffmpegArgs);
-    await runFfmpeg(ffmpegArgs);
+    await runFfmpeg(ffmpegArgs, undefined, { outputPaths: [outPath] });
   }, [appendFfmpegCommandLog, filePath]);
 
   const cutMultiple = useCallback(async ({
@@ -794,7 +794,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
     ];
 
     appendFfmpegCommandLog(ffmpegArgs);
-    const result = await runFfmpegWithProgress({ ffmpegArgs, duration, onProgress });
+    const result = await runFfmpegWithProgress({ ffmpegArgs, duration, onProgress, outputPaths: [outPath] });
     logStdoutStderr(result);
 
     await transferTimestamps({ inPath: filePathArg, outPath, duration, treatInputFileModifiedTimeAsStart, treatOutputFileModifiedTimeAsStart });
@@ -943,7 +943,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
 
     const duration = await getDuration(filePathArg);
     appendFfmpegCommandLog(ffmpegArgs);
-    const { stdout } = await runFfmpegWithProgress({ ffmpegArgs, duration, onProgress });
+    const { stdout } = await runFfmpegWithProgress({ ffmpegArgs, duration, onProgress, outputPaths: [outPath] });
 
     console.log(decodeText(stdout));
 
@@ -973,7 +973,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
     ];
 
     appendFfmpegCommandLog(ffmpegArgs);
-    const result = await runFfmpegWithProgress({ ffmpegArgs, onProgress });
+    const result = await runFfmpegWithProgress({ ffmpegArgs, onProgress, outputPaths: [outPath] });
     logStdoutStderr(result);
 
     return outPath;
@@ -1003,7 +1003,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
     ];
 
     appendFfmpegCommandLog(ffmpegArgs);
-    const result = await runFfmpeg(ffmpegArgs);
+    const result = await runFfmpeg(ffmpegArgs, undefined, { outputPaths: [outPath] });
     logStdoutStderr(result);
 
     return outPath;
@@ -1085,7 +1085,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
     ];
 
     appendFfmpegCommandLog(ffmpegArgs);
-    const { stdout } = await runFfmpeg(ffmpegArgs);
+    const { stdout } = await runFfmpeg(ffmpegArgs, undefined, { outputPaths: outPaths });
     console.log(decodeText(stdout));
 
     return outPaths;
@@ -1126,7 +1126,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
 
     try {
       appendFfmpegCommandLog(ffmpegArgs);
-      const { stdout } = await runFfmpeg(ffmpegArgs);
+      const { stdout } = await runFfmpeg(ffmpegArgs, undefined, { outputPaths: outPaths });
       console.log(decodeText(stdout));
     } catch (err) {
       // Unfortunately ffmpeg will exit with code 1 even though it's a success

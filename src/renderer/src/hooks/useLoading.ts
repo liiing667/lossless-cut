@@ -15,6 +15,8 @@ export default function useLoading() {
 
   // Store "working" in a ref so we can avoid race conditions
   const workingRef = useRef(Boolean(working));
+  // True while we are waiting for ffmpeg processes to actually terminate (the termination boundary)
+  const [aborting, setAborting] = useState(false);
 
   const setWorking = useCallback((valOrBool?: WorkingState | true | undefined) => {
     workingRef.current = Boolean(valOrBool);
@@ -22,16 +24,26 @@ export default function useLoading() {
     setWorkingState(val);
   }, [t]);
 
-  const abortWorking = useCallback(() => {
+  const abortWorking = useCallback(async () => {
+    if (aborting) return;
     console.log('User clicked abort');
-    abortFfmpegs(); // todo use abortcontroller for this also
+    setAborting(true);
+    try {
+      // Wait for every ffmpeg process to exit and for partial output files to be cleaned up,
+      // so the UI only becomes idle once the background work has really stopped and a retry
+      // starts from a clean output directory.
+      await abortFfmpegs();
+    } finally {
+      setAborting(false);
+    }
     working?.abortController?.abort();
-  }, [working?.abortController]);
+  }, [aborting, working?.abortController]);
 
   return {
     working,
     workingRef,
     setWorking,
+    aborting,
     abortWorking,
   };
 }

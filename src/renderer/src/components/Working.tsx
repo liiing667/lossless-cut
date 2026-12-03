@@ -9,9 +9,10 @@ import Button from './Button';
 import styles from './Working.module.css';
 
 
-function Working({ text, progress, onAbortClick }: {
+function Working({ text, progress, aborting, onAbortClick }: {
   text: string,
   progress?: number | undefined,
+  aborting: boolean,
   onAbortClick: () => void
 }) {
   const { t } = useTranslation();
@@ -59,7 +60,9 @@ function Working({ text, progress, onAbortClick }: {
         )}
 
         <div>
-          <Button onClick={onAbortClick} style={{ fontSize: '1.1em', padding: '.2em 1em' }}><Trans>Abort</Trans></Button>
+          <Button onClick={onAbortClick} disabled={aborting} style={{ fontSize: '1.1em', padding: '.2em 1em' }}>
+            <Trans>Abort</Trans>
+          </Button>
         </div>
       </motion.div>
     </div>

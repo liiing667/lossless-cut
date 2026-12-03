@@ -18,14 +18,14 @@ import { parseFfmpegProgressLine } from './progress.js';
 import { formatFfmpegNumber, getFixChannelLayoutFilter, getHwaccelArgs, parseFfprobeDuration } from '../common/util.js';
 import { getFfmpegJpegQuality, parseBlackDetectLine, parseSilenceDetectLine } from './ffmpegUtil.js';
 import { throwIfDisabledNetworking } from './networking.js';
+import { RunningProcessRegistry } from './runningProcesses.js';
 
 
-// cannot use process.kill: https://github.com/sindresorhus/execa/issues/1177
-const runningFfmpegs = new Set<{
-  process: ResultPromise<Omit<ExecaOptions, 'encoding'> & { encoding: 'buffer' }>,
-  abortController: AbortController,
-}>();
-// setInterval(() => console.log(runningFfmpegs.size), 1000);
+type FfmpegResultPromise = ResultPromise<Omit<ExecaOptions, 'encoding'> & { encoding: 'buffer' }>;
+
+// All currently running ffmpeg processes. Used to implement a single termination boundary
+// (user Abort and app quit share it): wait for every process to exit, then delete partial outputs.
+const runningFfmpegs = new RunningProcessRegistry<FfmpegResultPromise>();
 
 // Only the bundled FFmpeg version (see script/downloadFfmpeg.ts) is supported, also when using a custom FFmpeg path.
 // Don't add code for compatibility with older versions. Older versions are not blocked, but may not work correctly.
@@ -81,11 +81,13 @@ const getFfprobePath = () => getFfPath('ffprobe');
 /** ⚠️ Do not use directly when running ffmpeg, because we need to add certain options before running, like `LD_LIBRARY_PATH` on linux */
 export const getFfmpegPath = () => getFfPath('ffmpeg');
 
-export function abortFfmpegs() {
-  logger.info('Aborting', runningFfmpegs.size, 'ffmpeg process(es)');
-  runningFfmpegs.forEach((process) => {
-    process.abortController.abort();
-  });
+/**
+ * Terminate all running ffmpeg processes and wait for them to fully exit before returning.
+ * Partial output files of aborted jobs are deleted (see RunningProcessRegistry), so the caller
+ * can rely on the output directory being clean afterwards.
+ */
+export async function abortFfmpegs() {
+  await runningFfmpegs.abortAll();
 }
 
 function handleProgress(
@@ -140,36 +142,36 @@ function getExecaBufferOptions(opts: ExecaOptions = {}) {
 }
 
 // todo collect warnings from ffmpeg output and show them after export? example: https://github.com/mifi/lossless-cut/issues/1469
-function runFfmpegProcess(args: readonly string[], customExecaOptions?: ExecaOptions, additionalOptions?: { logCli?: boolean }) {
+function runFfmpegProcess(args: readonly string[], customExecaOptions?: ExecaOptions, additionalOptions?: { logCli?: boolean, outputPaths?: string[] }) {
   const ffmpegPath = getFfmpegPath();
-  const { logCli = true } = additionalOptions ?? {};
+  const { logCli = true, outputPaths } = additionalOptions ?? {};
   if (logCli) logger.info(getFfCommandLine('ffmpeg', args));
 
   const abortController = new AbortController();
   const process = execa(ffmpegPath, args, getExecaBufferOptions({ ...customExecaOptions, cancelSignal: abortController.signal }));
 
-  const wrapped = { process, abortController };
+  const wrapped = runningFfmpegs.register(process, abortController, outputPaths);
 
   (async () => {
-    runningFfmpegs.add(wrapped);
     try {
       await process;
     } catch {
       // ignored here
     } finally {
-      runningFfmpegs.delete(wrapped);
+      runningFfmpegs.unregister(wrapped);
     }
   })();
   return process;
 }
 
-export async function runFfmpegConcat({ ffmpegArgs, concatTxt, totalDuration, onProgress }: {
+export async function runFfmpegConcat({ ffmpegArgs, concatTxt, totalDuration, onProgress, outputPaths }: {
   ffmpegArgs: string[],
   concatTxt: string,
   totalDuration: number,
   onProgress: (a: number) => void,
+  outputPaths?: string[],
 }) {
-  const process = runFfmpegProcess(ffmpegArgs);
+  const process = runFfmpegProcess(ffmpegArgs, undefined, { outputPaths });
 
   handleProgress(process, totalDuration, onProgress);
 
@@ -179,12 +181,13 @@ export async function runFfmpegConcat({ ffmpegArgs, concatTxt, totalDuration, on
   return process;
 }
 
-export async function runFfmpegWithProgress({ ffmpegArgs, duration, onProgress }: {
+export async function runFfmpegWithProgress({ ffmpegArgs, duration, onProgress, outputPaths }: {
   ffmpegArgs: string[],
   duration?: number | undefined,
   onProgress: (a: number) => void,
+  outputPaths?: string[],
 }) {
-  const process = runFfmpegProcess(ffmpegArgs);
+  const process = runFfmpegProcess(ffmpegArgs, undefined, { outputPaths });
   assert.ok(process.stderr != null);
   handleProgress(process, duration, onProgress);
   return process;
@@ -537,7 +540,7 @@ export async function captureFrameToFile({ timestamp, videoPath, outPath, qualit
     ...getCaptureFrameArgs({ timestamp, videoPath, quality, captureFormat }),
     '-y', outPath,
   ];
-  await runFfmpegProcess(args);
+  await runFfmpegProcess(args, undefined, { outputPaths: [outPath] });
   return args;
 }
 
@@ -731,7 +734,7 @@ export async function downloadMediaUrl(url: string, outPath: string) {
     outPath,
   ];
 
-  await runFfmpegProcess(args);
+  await runFfmpegProcess(args, undefined, { outputPaths: [outPath] });
 }
 
 // Don't pass complex objects (execa decorated promise) over the bridge (the process). Instead convert it to a normal promise

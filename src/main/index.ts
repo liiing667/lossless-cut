@@ -39,6 +39,7 @@ import * as i18nCommon from './i18nCommon.js';
 import './i18n.js';
 import type { ApiActionRequest, Config } from '../common/types.js';
 import * as ffmpeg from './ffmpeg.js';
+import { abortFfmpegs } from './ffmpeg.js';
 import * as compatPlayer from './compatPlayer.js';
 import { downloadMediaUrl } from './ffmpeg.js';
 import { hasDisabledNetworking, setDisableNetworking } from './networking.js';
@@ -75,6 +76,8 @@ let mainWindow: BrowserWindow | null;
 let askBeforeClose = false;
 let rendererReady = false;
 let newVersion: string | undefined;
+// Guard so that the async ffmpeg shutdown in `before-quit` only runs once
+let isQuitting = false;
 
 const openFiles = (paths: string[]) => mainWindow!.webContents.send('openFiles', paths);
 
@@ -346,6 +349,20 @@ async function init() {
     // Quit when all windows are closed.
     app.on('window-all-closed', () => {
       app.quit();
+    });
+
+    // Share the same termination boundary as the user clicking Abort: don't leave ffmpeg
+    // processes running in the background or partial output files behind when the app closes.
+    app.on('before-quit', (event) => {
+      if (!isQuitting) {
+        event.preventDefault();
+        isQuitting = true;
+        abortFfmpegs()
+          .catch((err) => logger.error('Failed to abort ffmpeg processes while quitting', err))
+          .finally(() => {
+            app.quit();
+          });
+      }
     });
 
     app.on('activate', () => {
