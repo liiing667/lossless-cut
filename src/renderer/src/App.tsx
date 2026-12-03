@@ -96,10 +96,21 @@ import { openSendReportDialog } from './reporting';
 import { sortSegments, convertSegmentsToChaptersWithGaps, hasAnySegmentOverlap, isDurationValid, getPlaybackAction, getSegmentTags, filterNonMarkers, isInitialSegment } from './segments';
 import type { GenerateMergedOutFileNamesParams, GeneratedOutFileNames } from './util/outputNameTemplate';
 import { generateCutFileNames as generateCutFileNamesRaw, generateCutMergedFileNames as generateCutMergedFileNamesRaw, generateMergedFileNames as generateMergedFileNamesRaw, defaultCutFileTemplate, defaultCutMergedFileTemplate, defaultMergedFileTemplate } from './util/outputNameTemplate';
+import {
+  createSourceIdentity,
+  reconcileSourceIdentity,
+  assertSameSourceIdentity,
+  SourceIdentityMismatchError,
+  createExportBatch,
+  completeExportBatch,
+  failExportBatch,
+  partitionSourceRecords,
+} from './util/sourceIdentity';
+import type { ExportBatchRecord, SourceIdentity, SourceIdentityMismatchReason } from './util/sourceIdentity';
 import { rightBarWidth, leftBarWidth, ffmpegExtractWindow, zoomMax } from './util/constants';
 import BigWaveform from './components/BigWaveform';
 
-import type { BatchFile, Chapter, EdlExportType, EdlFileType, EdlImportType, FfmpegCommandLog, FilesMeta, FileStats, ParamsByFile, PlaybackMode, SegmentBase, SegmentColorIndex, SegmentTags, StateSegment, TunerType } from './types';
+import type { BatchFile, Chapter, EdlExportType, EdlFileType, EdlImportType, FfmpegCommandLog, FilesMeta, FileStats, LlcProject, ParamsByFile, PlaybackMode, SegmentBase, SegmentColorIndex, SegmentTags, StateSegment, TunerType } from './types';
 import { goToTimecodeDirectArgsSchema } from './types';
 import type { CaptureFormat, KeyboardAction, ApiActionRequest } from '../../common/types.js';
 import { openFilesActionArgsSchema } from '../../common/types.js';
@@ -154,6 +165,13 @@ function App() {
   const [paramsByFile, setParamsByFile] = useState<ParamsByFile>(new Map());
   const [detectedFps, setDetectedFps] = useState<number>();
   const [mainFileMeta, setMainFileMeta] = useState<{ ffprobeMeta: FileFfprobeMeta, stats: FileStats }>();
+  const [activeSourceIdentity, setActiveSourceIdentity] = useState<SourceIdentity>();
+  const [sourceIdentityConflict, setSourceIdentityConflict] = useState<{
+    expected: SourceIdentity,
+    current: SourceIdentity,
+    reasons: SourceIdentityMismatchReason[],
+  }>();
+  const [exportBatches, setExportBatches] = useState<ExportBatchRecord[]>([]);
   const [streamsSelectorShown, setStreamsSelectorShown] = useState(false);
   const [concatDialogOpen, setConcatDialogOpen] = useState(false);
   const [zoomUnrounded, setZoom] = useState(1);
@@ -295,10 +313,20 @@ function App() {
     });
   }, [setKeyframesEnabled, showNotification, zoomedDuration]);
 
-  const appendLastCommandsLog = useCallback((command: string) => {
-    setFfmpegCommandLog((old) => [...old, { command, time: new Date() }]);
+  const appendLastCommandsLog = useCallback((command: string, sourceIdentity?: Pick<SourceIdentity, 'instanceId' | 'fingerprint'>) => {
+    setFfmpegCommandLog((old) => [...old, {
+      command,
+      time: new Date(),
+      sourceIdentityId: sourceIdentity?.instanceId,
+      sourceFingerprint: sourceIdentity?.fingerprint,
+    }]);
   }, []);
-  const appendFfmpegCommandLog = useCallback((args: string[]) => appendLastCommandsLog(getFfCommandLine('ffmpeg', args)), [appendLastCommandsLog]);
+  const appendFfmpegCommandLog = useCallback((args: string[]) => {
+    appendLastCommandsLog(getFfCommandLine('ffmpeg', args), activeSourceIdentity ? {
+      instanceId: activeSourceIdentity.instanceId,
+      fingerprint: activeSourceIdentity.fingerprint,
+    } : undefined);
+  }, [appendLastCommandsLog, activeSourceIdentity]);
 
   const toggleSegmentsList = useCallback(() => setShowRightBar((v) => !v), []);
 
@@ -361,7 +389,7 @@ function App() {
     cutSegments, cutSegmentsHistory, createSegmentsFromKeyframes, shuffleSegments, detectBlackScenes, detectSilentScenes, detectSceneChanges, removeSegment, invertAllSegments, fillSegmentsGaps, combineOverlappingSegments, combineSelectedSegments, modifySelectedSegmentTimes, alignSegmentTimesToKeyframes, updateSegOrder, updateSegOrders, reorderSegsByStartTime, addSegment, setCutStart, setCutEnd, labelSegment, splitCurrentSegment, focusSegmentAtCursor, selectSegmentsAtCursor, createNumSegments, createFixedDurationSegments, createFixedByteSizedSegments, createRandomSegments, getSegEstimatedSize, haveInvalidSegs, currentSegIndexSafe, currentCutSeg, inverseCutSegments, clearSegments, clearSegColorCounter, loadCutSegments, setCutTime, setCurrentSegIndex, labelSelectedSegments, deselectAllSegments, selectAllSegments, selectOnlyCurrentSegment, toggleCurrentSegmentSelected, invertSelectedSegments, removeSelectedSegments, selectSegmentsByLabel, selectSegmentsByExpr, selectAllMarkers, mutateSegmentsByExpr, toggleSegmentSelected, selectOnlySegment, selectedSegments, segmentsOrInverse, segmentsToExport, duplicateCurrentSegment, duplicateSegment, updateSegAtIndex, findSegmentsAtCursor, maybeCreateFullLengthSegment, currentCutSegOrWholeTimeline, segColorCounter,
   } = useSegments({ filePath, workingRef, setWorking, setProgress, videoStream: activeVideoStream, fileDuration, getRelevantTime, maxLabelLength, checkFileOpened, invertCutSegments, segmentsToChaptersOnly, timecodePlaceholder, parseTimecode, appendFfmpegCommandLog, fileDurationNonZero, mainFileMeta: mainFileMeta?.ffprobeMeta, seekAbs, activeVideoStreamIndex, activeAudioStreamIndexes, handleError, showGenericDialog, simpleMode, ffmpegHwaccel });
 
-  const { getEdlFilePath, projectFileSavePath, getProjectFileSavePath } = useSegmentsAutoSave({ autoSaveProjectFile, storeProjectInWorkingDir, filePath, customOutDir, cutSegments });
+  const { getEdlFilePath, projectFileSavePath, getProjectFileSavePath } = useSegmentsAutoSave({ autoSaveProjectFile, storeProjectInWorkingDir, filePath, customOutDir, cutSegments, sourceIdentity: activeSourceIdentity });
 
   const { nonCopiedExtraStreams, exportExtraStreams, mainCopiedThumbnailStreams, numStreamsToCopy, toggleStripVideo, toggleStripAudio, toggleStripSubtitle, toggleStripThumbnail, toggleStripAll, copyStreamIdsByFile, setCopyStreamIdsByFile, copyFileStreams, mainCopiedStreams, setCopyStreamIdsForPath, toggleCopyStreamId, isCopyingStreamId, toggleCopyStreamIds, changeEnabledStreamsFilter, applyEnabledStreamsFilter, enabledStreamsFilter, toggleCopyAllStreamsForPath } = useStreamsMeta({ mainStreams, externalFilesMeta, filePath, autoExportExtraStreams, showGenericDialog });
 
@@ -686,6 +714,8 @@ function App() {
     setParamsByFile(new Map());
     setDetectedFps(undefined);
     setMainFileMeta(undefined);
+    setActiveSourceIdentity(undefined);
+    setSourceIdentityConflict(undefined);
     setCopyStreamIdsByFile({});
     setStreamsSelectorShown(false);
     setZoom(1);
@@ -857,6 +887,12 @@ function App() {
       ...commonSettings,
 
       filePath,
+      sourceIdentity: activeSourceIdentity,
+      sourceIdentityConflict,
+      exportBatches,
+      exportBatchPartition: activeSourceIdentity == null
+        ? undefined
+        : partitionSourceRecords(exportBatches, activeSourceIdentity),
       fileFormat,
       externalFilesMeta,
       mainStreams,
@@ -869,7 +905,7 @@ function App() {
     };
 
     openSendReportDialog({ err, state });
-  }, [commonSettings, copyStreamIdsByFile, cutSegments, effectiveExportMode, externalFilesMeta, fileFormat, filePath, mainFileFormat, mainStreams, rotation, shortestFlag]);
+  }, [commonSettings, copyStreamIdsByFile, cutSegments, effectiveExportMode, externalFilesMeta, exportBatches, activeSourceIdentity, sourceIdentityConflict, fileFormat, filePath, mainFileFormat, mainStreams, rotation, shortestFlag]);
 
   const openSendConcatReportDialogWithState = useCallback(async (err: unknown, reportState?: object) => {
     const state = { ...commonSettings, ...reportState };
@@ -899,6 +935,21 @@ function App() {
   const generateMergedFileNames = useCallback(async (params: GenerateMergedOutFileNamesParams) => (
     generateMergedFileNamesRaw({ ...params, isCustomFormatSelected, safeOutputFileName, maxLabelLength, exportCount })
   ), [exportCount, isCustomFormatSelected, maxLabelLength, safeOutputFileName]);
+
+  const boundSourceTimes = useMemo(() => (mainFileMeta?.stats == null
+    ? undefined
+    : { atimeMs: mainFileMeta.stats.atime, mtimeMs: mainFileMeta.stats.mtime }), [mainFileMeta]);
+
+  // Re-probe immediately before a batch so a sync replacement that arrived after loading cannot be
+  // used by the export. Per-segment stat checks inside cutMultiple catch replacements during the run.
+  const verifyBoundSourceIdentity = useCallback(async () => {
+    const identity = activeSourceIdentity;
+    if (identity == null || filePath == null) return;
+    const stats = await readFileStats(filePath);
+    const probeMeta = await readFileFfprobeMeta(filePath);
+    const currentIdentity = createSourceIdentity({ path: filePath, stats, probe: probeMeta });
+    assertSameSourceIdentity(identity, currentIdentity);
+  }, [activeSourceIdentity, filePath]);
 
   const userConcatFiles = useCallback(async ({ paths, includeAllStreams, streams, fileFormat: outFormat, clearBatchFilesAfterConcat, generatedFileNames }: {
     paths: string[],
@@ -1077,8 +1128,10 @@ function App() {
     setExportConfirmOpen(false);
 
     if (workingRef.current) return;
+    let exportBatchId: string | undefined;
     try {
       setWorking({ text: i18n.t('Exporting') });
+      await verifyBoundSourceIdentity();
 
       // Special segments-to-chapters mode:
       let chaptersToAdd: Chapter[] | undefined;
@@ -1093,6 +1146,12 @@ function App() {
       }
 
       console.log('cutFileTemplate', cutFileTemplateOrDefault);
+
+      if (activeSourceIdentity != null) {
+        const exportBatch = createExportBatch(activeSourceIdentity);
+        exportBatchId = exportBatch.id;
+        setExportBatches((previous) => [...previous.slice(-99), exportBatch]);
+      }
 
       const notices = new Set<string>();
       const warnings = new Set<string>();
@@ -1137,6 +1196,8 @@ function App() {
         paramsByFile,
         chapters: chaptersToAdd,
         detectedFps,
+        sourceIdentity: activeSourceIdentity,
+        sourceTimes: boundSourceTimes,
       });
 
       let mergedOutFilePath: string | undefined;
@@ -1171,6 +1232,7 @@ function App() {
           chapterNames,
           preserveMetadataOnMerge,
           mergedOutFilePath,
+          commandSourceIdentity: activeSourceIdentity,
         });
 
         // don't delete existing files that were not created by losslesscut now (due to overwrite disabled) https://github.com/mifi/lossless-cut/issues/2436
@@ -1215,6 +1277,14 @@ function App() {
       const exportedPaths = willMerge && mergedOutFilePath != null ? [mergedOutFilePath] : outFiles.map((f) => f.path);
       const [revealPath] = exportedPaths;
       invariant(revealPath != null);
+      if (exportBatchId != null) {
+        const batchOutputs = willMerge && mergedOutFilePath != null
+          ? [{ path: mergedOutFilePath, created: true }]
+          : outFiles.map(({ path, created }) => ({ path, created }));
+        setExportBatches((previous) => previous.map((batch) => (
+          batch.id === exportBatchId ? completeExportBatch(batch, batchOutputs) : batch
+        )));
+      }
       if (!hideAllNotifications) {
         showOsNotification(i18n.t('Export finished'));
         openCutFinishedDialog({ filePath: revealPath, warnings: [...warnings], notices: [...notices] });
@@ -1226,6 +1296,20 @@ function App() {
       emitEvent({ eventName: 'export-complete', paths: exportedPaths });
     } catch (err) {
       emitEvent({ eventName: 'export-complete' });
+
+      if (exportBatchId != null) {
+        setExportBatches((previous) => previous.map((batch) => (
+          batch.id === exportBatchId ? failExportBatch(batch, err) : batch
+        )));
+      }
+
+      if (err instanceof SourceIdentityMismatchError) {
+        setSourceIdentityConflict({ expected: err.expected, current: err.current, reasons: err.reasons });
+        errorToast(i18n.t('The source file was replaced or changed before this export batch could run. The batch was isolated instead of mixing the old probe with the new file ({{reasons}}).', {
+          reasons: err.reasons.join(', '),
+        }));
+        return;
+      }
 
       if (isAbortedError(err)) return;
 
@@ -1260,7 +1344,7 @@ function App() {
       setWorking(undefined);
       setProgress(undefined);
     }
-  }, [filePath, numStreamsToCopy, haveInvalidSegs, workingRef, setWorking, segmentsToChaptersOnly, cutFileTemplateOrDefault, generateCutFileNames, cutMultiple, outputDir, customOutDir, fileFormat, fileDuration, isRotationSet, effectiveRotation, copyFileStreams, allFilesMeta, keyframeCut, segmentsToExport, shortestFlag, ffmpegExperimental, preserveMetadata, preserveMetadataOnMerge, preserveMovData, preserveChapters, movFastStart, avoidNegativeTs, paramsByFile, detectedFps, willMerge, enableOverwriteOutput, exportConfirmEnabled, mainFileFormat, mainStreams, exportExtraStreams, areWeCutting, simpleMode, prefersReducedMotion, cleanupChoices, hideAllNotifications, segmentsOrInverse.selected, t, cutMergedFileTemplateOrDefault, segmentsToChapters, invertCutSegments, generateCutMergedFileNames, concatCutSegments, autoDeleteMergedSegments, tryDeleteFiles, nonCopiedExtraStreams, extractStreams, askForCleanupChoices, cleanupFiles, showOsNotification, openCutFinishedDialog, handleExportFailed]);
+  }, [filePath, activeSourceIdentity, boundSourceTimes, verifyBoundSourceIdentity, numStreamsToCopy, haveInvalidSegs, workingRef, setWorking, segmentsToChaptersOnly, cutFileTemplateOrDefault, generateCutFileNames, cutMultiple, outputDir, customOutDir, fileFormat, fileDuration, isRotationSet, effectiveRotation, copyFileStreams, allFilesMeta, keyframeCut, segmentsToExport, shortestFlag, ffmpegExperimental, preserveMetadata, preserveMetadataOnMerge, preserveMovData, preserveChapters, movFastStart, avoidNegativeTs, paramsByFile, detectedFps, willMerge, enableOverwriteOutput, exportConfirmEnabled, mainFileFormat, mainStreams, exportExtraStreams, areWeCutting, simpleMode, prefersReducedMotion, cleanupChoices, hideAllNotifications, segmentsOrInverse.selected, t, cutMergedFileTemplateOrDefault, segmentsToChapters, invertCutSegments, generateCutMergedFileNames, concatCutSegments, autoDeleteMergedSegments, tryDeleteFiles, nonCopiedExtraStreams, extractStreams, askForCleanupChoices, cleanupFiles, showOsNotification, openCutFinishedDialog, handleExportFailed]);
 
   const onExportPress = useCallback(async () => {
     if (!filePath) return;
@@ -1407,11 +1491,50 @@ function App() {
     }
   }, [fileDuration, filePath, loadCutSegments, setWorking]);
 
-  const loadMedia = useCallback(async ({ filePath: fp, projectPath }: { filePath: string, projectPath?: string | undefined }) => {
+  const loadMedia = useCallback(async ({ filePath: fp, projectPath, expectedSourceIdentity }: {
+    filePath: string,
+    projectPath?: string | undefined,
+    expectedSourceIdentity?: SourceIdentity | undefined,
+  }) => {
+    let currentSourceIdentity: SourceIdentity | undefined;
+    let boundSourceIdentity: SourceIdentity | undefined;
+
+    async function loadCompatibleLlcProject(projectFilePath: string): Promise<boolean> {
+      const project: LlcProject = await loadLlcProject(projectFilePath);
+      const persistedIdentity = project.sourceIdentity;
+
+      if (currentSourceIdentity == null) {
+        await loadCutSegments({ segments: project.cutSegments, append: false });
+        return true;
+      }
+
+      const reconciliation = reconcileSourceIdentity({ persisted: persistedIdentity ?? expectedSourceIdentity, current: currentSourceIdentity });
+      if (reconciliation.status === 'replaced') {
+        setSourceIdentityConflict({ expected: reconciliation.expected, current: reconciliation.current, reasons: reconciliation.reasons });
+        console.warn('Isolated project record from replaced source incarnation', {
+          projectFilePath,
+          expected: reconciliation.expected,
+          current: reconciliation.current,
+          reasons: reconciliation.reasons,
+        });
+        showNotification({
+          icon: 'warning',
+          timer: 15000,
+          text: i18n.t('This project record belongs to a different version of the same-named source file ({{reasons}}). The old segments were not loaded onto the replacement; the record remains bound to its original input identity.', {
+            reasons: reconciliation.reasons.join(', '),
+          }),
+        });
+        return false;
+      }
+
+      if (reconciliation.status === 'unchanged') boundSourceIdentity = reconciliation.identity;
+      loadCutSegments({ segments: project.cutSegments, append: false });
+      return true;
+    }
+
     async function tryOpenProjectPath(path: string) {
       if (!(await mainApi.pathExists(path))) return false;
-      await loadEdlFile({ path, type: 'llc' });
-      return true;
+      return loadCompatibleLlcProject(path);
     }
 
     const storeProjectInSourceDir = !storeProjectInWorkingDir;
@@ -1429,7 +1552,7 @@ function App() {
           // Ok, the file exists. now we have to ask the user, because we need to read that file
           await ensureAccessToSourceDir(fp);
           // Ok, we got access from the user (or already have access), now read the project file
-          await loadEdlFile({ path: sameDirEdlFilePath, type: 'llc' });
+          await loadCompatibleLlcProject(sameDirEdlFilePath);
         }
 
         // OK, we didn't find a project file, instead maybe try to create project (segments) from chapters
@@ -1467,6 +1590,18 @@ function App() {
       const ffprobeMeta = await readFileFfprobeMeta(fp);
       const fileStats = await readFileStats(fp);
       // console.log('file meta read', fileMeta);
+      currentSourceIdentity = createSourceIdentity({ path: fp, stats: fileStats, probe: ffprobeMeta });
+      const initialReconciliation = reconcileSourceIdentity({ persisted: expectedSourceIdentity, current: currentSourceIdentity });
+      boundSourceIdentity = initialReconciliation.status === 'unchanged'
+        ? initialReconciliation.identity
+        : currentSourceIdentity;
+      if (initialReconciliation.status === 'replaced') {
+        setSourceIdentityConflict({
+          expected: initialReconciliation.expected,
+          current: initialReconciliation.current,
+          reasons: initialReconciliation.reasons,
+        });
+      }
 
       const fileFormatNew = await getDefaultOutFormat({ filePath: fp, fileMeta: ffprobeMeta });
       if (!fileFormatNew) throw new Error('Unable to determine file format');
@@ -1494,7 +1629,13 @@ function App() {
 
       const needsAutoHtml5ify = !existingHtml5FriendlyFile && !willPlayerProperlyHandleVideo({ streams: ffprobeMeta.streams, hevcPlaybackSupported, isMasBuild }) && validDuration;
 
-      console.log('loadMedia', { filePath: fp, customOutDir: cod, projectPath });
+      console.log('loadMedia', {
+        filePath: fp,
+        customOutDir: cod,
+        projectPath,
+        sourceInstanceId: boundSourceIdentity?.instanceId,
+        sourceFingerprint: boundSourceIdentity?.fingerprint,
+      });
 
       // BEGIN STATE UPDATES:
 
@@ -1515,7 +1656,7 @@ function App() {
 
       // eslint-disable-next-line unicorn/prefer-ternary
       if (projectPath) {
-        await loadEdlFile({ path: projectPath, type: 'llc' });
+        await loadCompatibleLlcProject(projectPath);
       } else {
         await tryFindAndLoadProjectFile({ chapters: ffprobeMeta.chapters, cod });
       }
@@ -1532,6 +1673,7 @@ function App() {
       if (timecode) setStartTimeOffset(timecode);
       setDetectedFps(getFps());
       setMainFileMeta({ ffprobeMeta, stats: { size: fileStats.size, atime: fileStats.atimeMs, mtime: fileStats.mtimeMs, ctime: fileStats.ctimeMs, birthtime: fileStats.birthtimeMs } });
+      if (boundSourceIdentity != null) setActiveSourceIdentity(boundSourceIdentity);
       setCopyStreamIdsForPath(fp, () => copyStreamIdsForPathNew);
       setDetectedFileFormat(fileFormatNew);
       if (outFormatLocked) {
@@ -1581,11 +1723,14 @@ function App() {
   const userOpenSingleFile = useCallback(async ({ path: pathIn, isLlcProject }: { path: string, isLlcProject?: boolean }) => {
     let path = pathIn;
     let projectPath: string | undefined;
+    let expectedSourceIdentity: SourceIdentity | undefined;
 
     // Open .llc AND media referenced within
     if (isLlcProject) {
       console.log('Loading LLC project', path);
-      const { mediaFileName } = await loadLlcProject(path);
+      const project: LlcProject = await loadLlcProject(path);
+      const { mediaFileName, sourceIdentity } = project;
+      expectedSourceIdentity = sourceIdentity;
 
       console.log({ mediaFileName });
       if (!mediaFileName) return;
@@ -1611,7 +1756,7 @@ function App() {
 
     if (/\.vob$/i.test(path) && mustDisallowVob()) return;
 
-    await loadMedia({ filePath: path, projectPath });
+    await loadMedia({ filePath: path, projectPath, expectedSourceIdentity });
   }, [ensureAccessToSourceDir, loadMedia]);
 
   // todo merge with userOpenFiles?
@@ -2336,9 +2481,9 @@ function App() {
   const tryExportEdlFile = useCallback(async (type: EdlExportType) => {
     if (!checkFileOpened() || selectedSegments.length === 0) return;
     await withErrorHandling(async () => {
-      await exportEdlFile({ type, cutSegments: selectedSegments, customOutDir, filePath, getFrameCount });
+      await exportEdlFile({ type, cutSegments: selectedSegments, customOutDir, filePath, getFrameCount, sourceIdentity: activeSourceIdentity });
     }, i18n.t('Failed to export project'));
-  }, [checkFileOpened, customOutDir, filePath, getFrameCount, selectedSegments, withErrorHandling]);
+  }, [activeSourceIdentity, checkFileOpened, customOutDir, filePath, getFrameCount, selectedSegments, withErrorHandling]);
 
   const importEdlFile = useCallback(async (type: EdlImportType) => {
     if (!checkFileOpened()) return;

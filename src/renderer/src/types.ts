@@ -2,6 +2,8 @@ import type { MenuItem, MenuItemConstructorOptions } from 'electron';
 import { z } from 'zod';
 import type { FFprobeChapter, FFprobeFormat, FFprobeStream } from '../../common/ffprobe';
 import type { FileStream } from './ffmpeg';
+import { isSourceIdentity } from './util/sourceIdentity';
+import type { SourceIdentity } from './util/sourceIdentity';
 
 
 export interface ChromiumHTMLVideoElement extends HTMLVideoElement {
@@ -23,10 +25,13 @@ export type SegmentTags = z.infer<typeof segmentTagsSchema>;
 
 export type EditingSegmentTags = Record<string, SegmentTags>;
 
+export const sourceIdentitySchema = z.custom<SourceIdentity>((value) => isSourceIdentity(value));
+
 // todo remove some time in the future
 export const llcProjectV1Schema = z.object({
   version: z.literal(1),
   mediaFileName: z.string().optional(),
+  sourceIdentity: sourceIdentitySchema.optional(),
   cutSegments: z.object({
     start: z.number().optional(),
     end: z.number().optional(),
@@ -38,6 +43,7 @@ export const llcProjectV1Schema = z.object({
 export const llcProjectV2Schema = z.object({
   version: z.literal(2),
   mediaFileName: z.string().optional(),
+  sourceIdentity: sourceIdentitySchema.optional(),
   cutSegments: z.object({
     start: z.number(),
     end: z.number().optional(),
@@ -111,7 +117,14 @@ export interface OverviewWaveform extends WaveformBase {
 
 export type RenderableWaveform = WaveformSlice | OverviewWaveform;
 
-export type FfmpegCommandLog = { command: string, time: Date }[];
+export type FfmpegCommandLogEntry = {
+  command: string,
+  time: Date,
+  sourceIdentityId?: string | undefined,
+  sourceFingerprint?: string | undefined,
+};
+
+export type FfmpegCommandLog = FfmpegCommandLogEntry[];
 
 export interface Thumbnail {
   time: number

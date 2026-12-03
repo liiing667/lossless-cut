@@ -148,6 +148,11 @@ export async function transferTimestamps({ inPath, outPath, cutFrom = 0, cutTo: 
   duration: number | undefined,
   treatInputFileModifiedTimeAsStart: boolean,
   treatOutputFileModifiedTimeAsStart: boolean | null | undefined,
+  /**
+   * Timestamp snapshot captured when the source was probed. Pass this for export batches so a
+   * same-name replacement made during/after probing cannot supply the output's new mtime.
+   */
+  capturedSourceTimes?: { atimeMs?: number | undefined, mtimeMs?: number | undefined } | undefined,
 }) {
   if (treatOutputFileModifiedTimeAsStart == null) return; // null means time transfer is disabled (use current time);
 
@@ -169,8 +174,11 @@ export async function transferTimestamps({ inPath, outPath, cutFrom = 0, cutTo: 
   }
 
   try {
-    const { atime, mtime } = await stat(inPath);
-    await utimesWithRetry(outPath, calculateTime((atime.getTime() / 1000)), calculateTime((mtime.getTime() / 1000)));
+    const needsSourceStat = capturedSourceTimes?.atimeMs == null || capturedSourceTimes?.mtimeMs == null;
+    const sourceStat = needsSourceStat ? await stat(inPath) : undefined;
+    const atimeSeconds = (capturedSourceTimes?.atimeMs ?? sourceStat!.atimeMs) / 1000;
+    const mtimeSeconds = (capturedSourceTimes?.mtimeMs ?? sourceStat!.mtimeMs) / 1000;
+    await utimesWithRetry(outPath, calculateTime(atimeSeconds), calculateTime(mtimeSeconds));
   } catch (err) {
     console.error('Failed to set output file modified time', err);
   }

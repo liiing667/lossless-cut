@@ -7,16 +7,18 @@ import { saveLlcProject } from '../edlStore';
 import { mapSaveableSegments } from '../segments';
 import { getSuffixedOutPath } from '../util';
 import type { StateSegment } from '../types';
+import type { SourceIdentity } from '../util/sourceIdentity';
 import { errorToast } from '../swal';
 import i18n from '../i18n';
 
 
-export default ({ autoSaveProjectFile, storeProjectInWorkingDir, filePath, customOutDir, cutSegments }: {
+export default ({ autoSaveProjectFile, storeProjectInWorkingDir, filePath, customOutDir, cutSegments, sourceIdentity }: {
   autoSaveProjectFile: boolean,
   storeProjectInWorkingDir: boolean,
   filePath: string | undefined,
   customOutDir: string | undefined,
   cutSegments: StateSegment[],
+  sourceIdentity?: SourceIdentity | undefined,
 }) => {
   const projectSuffix = 'proj.llc';
   // New LLC format can be stored along with input file or in working dir (customOutDir)
@@ -26,8 +28,8 @@ export default ({ autoSaveProjectFile, storeProjectInWorkingDir, filePath, custo
 
   const currentSaveOperation = useMemo(() => {
     if (!projectFileSavePath) return undefined;
-    return { cutSegments, projectFileSavePath, filePath };
-  }, [cutSegments, filePath, projectFileSavePath]);
+    return { cutSegments, projectFileSavePath, filePath, sourceIdentity };
+  }, [cutSegments, filePath, projectFileSavePath, sourceIdentity]);
 
   // NOTE: Could lose a save if user closes too fast, but not a big issue I think
   const [debouncedSaveOperation] = useDebounce(currentSaveOperation, isDev ? 2000 : 500);
@@ -54,7 +56,12 @@ export default ({ autoSaveProjectFile, storeProjectInWorkingDir, filePath, custo
         }
 
         console.log('Saving project file', debouncedSaveOperation.projectFileSavePath, debouncedSaveOperation.cutSegments);
-        await saveLlcProject({ savePath: debouncedSaveOperation.projectFileSavePath, mediaFilePath: debouncedSaveOperation.filePath, cutSegments: debouncedSaveOperation.cutSegments });
+        await saveLlcProject({
+          savePath: debouncedSaveOperation.projectFileSavePath,
+          mediaFilePath: debouncedSaveOperation.filePath,
+          cutSegments: debouncedSaveOperation.cutSegments,
+          sourceIdentity: debouncedSaveOperation.sourceIdentity,
+        });
         lastSaveOperation.current = debouncedSaveOperation;
       } catch (err) {
         errorToast(i18n.t('Unable to save project file'));

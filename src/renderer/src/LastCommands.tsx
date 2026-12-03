@@ -29,11 +29,19 @@ function LastCommands({ visible, onTogglePress, ffmpegCommandLog, setFfmpegComma
             <div>
               <Button onClick={() => setFfmpegCommandLog([])} style={{ fontSize: '1em', marginBottom: '.5em' }}>{t('Clear')}</Button>
 
-              {sortBy(ffmpegCommandLog, (l) => -l.time.getTime()).map(({ command, time }, i) => (
+              {sortBy(ffmpegCommandLog, (l) => -l.time.getTime()).map(({ command, time, sourceIdentityId, sourceFingerprint }, i) => (
                 // eslint-disable-next-line react/no-array-index-key
                 <div key={i} style={{ whiteSpace: 'pre', padding: '.3em 0', fontFamily: 'monospace', overflow: 'scroll' }}>
                   <CopyClipboardButton text={command} style={{ marginRight: '.5em', verticalAlign: 'middle' }} />
                   <span style={{ opacity: 0.5, marginRight: '.5em' }}>{DateTime.fromJSDate(time).toLocaleString(DateTime.TIME_WITH_SECONDS)}</span>
+                  {sourceIdentityId != null && (
+                    <span
+                      title={`Source input ${sourceIdentityId}${sourceFingerprint != null ? ` · ${sourceFingerprint}` : ''}`}
+                      style={{ opacity: 0.55, marginRight: '.5em', fontSize: '.85em' }}
+                    >
+                      #{sourceIdentityId.slice(0, 8)}
+                    </span>
+                  )}
                   {command}
                 </div>
               ))}

@@ -11,6 +11,7 @@ import { llcProjectV1Schema, llcProjectV2Schema } from './types';
 import { mapSaveableSegments } from './segments';
 import isDev from './isDev';
 import { basename } from './util/path';
+import type { SourceIdentity } from './util/sourceIdentity';
 
 const { readFile, writeFile } = window.require('node:fs/promises');
 const cueParser = window.require('cue-parser');
@@ -82,14 +83,16 @@ export async function saveSrt(path: string, cutSegments: SegmentBase[]) {
   await writeFile(path, formatSrt(cutSegments));
 }
 
-export async function saveLlcProject({ savePath, mediaFilePath, cutSegments }: {
+export async function saveLlcProject({ savePath, mediaFilePath, cutSegments, sourceIdentity }: {
   savePath: string,
   mediaFilePath: string,
   cutSegments: StateSegment[],
+  sourceIdentity?: SourceIdentity | undefined,
 }) {
   const projectData: LlcProject = {
     version: 2,
     mediaFileName: basename(mediaFilePath),
+    sourceIdentity,
     cutSegments: mapSaveableSegments(cutSegments),
   };
   await writeFile(savePath, JSON5.stringify(projectData, null, 2));
@@ -188,6 +191,7 @@ export async function exportEdlFile({ type, cutSegments, customOutDir, filePath,
   customOutDir?: string | undefined,
   filePath?: string | undefined,
   getFrameCount: GetFrameCount,
+  sourceIdentity?: SourceIdentity | undefined,
 }) {
   invariant(filePath != null);
 
@@ -228,6 +232,6 @@ export async function exportEdlFile({ type, cutSegments, customOutDir, filePath,
   else if (type === 'tsv-human') await saveTsv(savePath, cutSegments);
   else if (type === 'csv-human') await saveCsvHuman(savePath, cutSegments);
   else if (type === 'csv-frames') await saveCsvFrames({ path: savePath, cutSegments, getFrameCount });
-  else if (type === 'llc') await saveLlcProject({ savePath, mediaFilePath: filePath, cutSegments });
+  else if (type === 'llc') await saveLlcProject({ savePath, mediaFilePath: filePath, cutSegments, sourceIdentity });
   else if (type === 'srt') await saveSrt(savePath, cutSegments);
 }
