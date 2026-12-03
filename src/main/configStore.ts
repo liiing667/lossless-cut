@@ -2,13 +2,13 @@ import Store from 'electron-store';
 // eslint-disable-next-line import-js/no-extraneous-dependencies
 import electron from 'electron';
 import { join, dirname } from 'node:path';
-import assert from 'node:assert';
 import { copyFile } from 'node:fs/promises';
 
 import type { KeyBinding, Config } from '../common/types.js';
 import logger from './logger.js';
 import { isWindows, pathExists } from './util.js';
 import { fallbackLng } from './i18nCommon.js';
+import { migrateConfig } from './configMigration.js';
 
 const { app } = electron;
 
@@ -235,7 +235,7 @@ async function tryCreateStore({ customStoragePath }: { customStoragePath: string
 
 let customStoragePath: string | undefined;
 
-export const getConfigPath = () => customStoragePath ?? join(app.getPath('userData'), configFileName); // custom path, or default used by electron-store
+export const getConfigPath = () => join(customStoragePath ?? app.getPath('userData'), configFileName); // custom path, or default used by electron-store
 
 async function tryBackupConfigFile(oldConfigVersion: number, appVersion: string) {
   try {
@@ -254,174 +254,22 @@ export async function init({ customConfigDir }: { customConfigDir: string | unde
 
   await tryCreateStore({ customStoragePath });
 
-  // migrate old configs:
-  const enableTransferTimestamps = store.get('enableTransferTimestamps'); // todo remove after a while
-  if (enableTransferTimestamps != null) {
-    logger.info('Migrating enableTransferTimestamps');
-    store.delete('enableTransferTimestamps');
-    set('treatOutputFileModifiedTimeAsStart', enableTransferTimestamps ? true : undefined);
-  }
+  // Migrate old configs as one transaction. A crash while writing must leave either the old config
+  // or the fully migrated config on disk, never a partially migrated one.
+  const migration = migrateConfig(store.store as Record<string, unknown>, {
+    onError: (message, err) => logger.error(message, err),
+  });
 
-  const darkMode = store.get('darkMode'); // todo remove after a while
-  if (darkMode != null) {
-    logger.info('Migrating darkMode to theme');
-    store.delete('darkMode');
-    set('theme', darkMode ? 'dark' : 'light');
-  }
+  if (migration.migratedSections.length > 0) {
+    const oldConfigVersion = migration.migratedSections.includes('keyBindings') ? 1 : migration.oldVersion ?? 0;
+    await tryBackupConfigFile(oldConfigVersion, app.getVersion());
 
-  const cleanupChoices = store.get('cleanupChoices'); // todo remove after a while
-  if (cleanupChoices != null && cleanupChoices.closeFile == null) {
-    logger.info('Migrating cleanupChoices.closeFile');
-    set('cleanupChoices', { ...cleanupChoices, closeFile: true });
-  }
-
-  const customOutDir = store.get('customOutDir'); // todo remove after a while
-  if (customOutDir != null) {
-    logger.info('Migrating customOutDir to recentCustomOutDirs');
-    store.delete('customOutDir');
-    set('recentCustomOutDirs', [customOutDir]);
-    set('enableCustomOutDir', customOutDir != null);
-  }
-
-  // const configVersion: number = store.get('version');
-
-  const keyBindings = (store.get('keyBindings') as KeyBinding[]).map(({ keys, action }) => ({ keysStr: keys, keys: keys.split('+'), action }));
-
-  // assume that if there is one binding with ctrl, then it's the old format where keys were stored as strings like "Ctrl+Shift+S". We want to migrate to the new format where keys are stored as "ControlLeft+ShiftLeft+KeyS"
-  // todo remove after a while
-  if (keyBindings.some(({ keys }) => keys.some((k) => k.toLowerCase() === 'ctrl'))) {
-    await tryBackupConfigFile(1, app.getVersion());
-
-    const newBindings = keyBindings.map(({ keys: keysOrig, keysStr, action }) => {
-      try {
-        assert.ok(keysOrig.length > 0 && keysOrig.every((k) => k.length > 0), 'Invalid keys');
-
-        const map: Record<string, string> = {
-          /* eslint-disable @stylistic/quote-props */
-          'esc': 'Escape',
-          '1': 'Digit1',
-          '2': 'Digit2',
-          '3': 'Digit3',
-          '4': 'Digit4',
-          '5': 'Digit5',
-          '6': 'Digit6',
-          '7': 'Digit7',
-          '8': 'Digit8',
-          '9': 'Digit9',
-          '0': 'Digit0',
-          '-': 'Minus',
-          '=': 'Equal',
-          'backspace': 'Backspace',
-          'tab': 'Tab',
-          'q': 'KeyQ',
-          'w': 'KeyW',
-          'e': 'KeyE',
-          'r': 'KeyR',
-          't': 'KeyT',
-          'y': 'KeyY',
-          'u': 'KeyU',
-          'i': 'KeyI',
-          'o': 'KeyO',
-          'p': 'KeyP',
-          '[': 'BracketLeft',
-          ']': 'BracketRight',
-          'enter': 'Enter',
-          'a': 'KeyA',
-          's': 'KeyS',
-          'd': 'KeyD',
-          'f': 'KeyF',
-          'g': 'KeyG',
-          'h': 'KeyH',
-          'j': 'KeyJ',
-          'k': 'KeyK',
-          'l': 'KeyL',
-          ';': 'Semicolon',
-          '\'': 'Quote',
-          '`': 'Backquote',
-          '\\': 'Backslash',
-          'z': 'KeyZ',
-          'x': 'KeyX',
-          'c': 'KeyC',
-          'v': 'KeyV',
-          'b': 'KeyB',
-          'n': 'KeyN',
-          'm': 'KeyM',
-          ',': 'Comma',
-          '.': 'Period',
-          '/': 'Slash',
-          '*': 'NumpadMultiply',
-          'space': 'Space',
-          'capslock': 'CapsLock',
-          'f1': 'F1',
-          'f2': 'F2',
-          'f3': 'F3',
-          'f4': 'F4',
-          'f5': 'F5',
-          'f6': 'F6',
-          'f7': 'F7',
-          'f8': 'F8',
-          'f9': 'F9',
-          'f10': 'F10',
-          'pause': 'Pause',
-          'f11': 'F11',
-          'f12': 'F12',
-          'f13': 'F13',
-          'f14': 'F14',
-          'f15': 'F15',
-          'f16': 'F16',
-          'f17': 'F17',
-          'f18': 'F18',
-          'f19': 'F19',
-          'f20': 'F20',
-          'f21': 'F21',
-          'f22': 'F22',
-          'f23': 'F23',
-          'f24': 'F24',
-          '(': 'NumpadParenLeft',
-          ')': 'NumpadParenRight',
-          'help': 'Help',
-          'numlock': 'NumLock',
-          'home': 'Home',
-          'up': 'ArrowUp',
-          'pageup': 'PageUp',
-          'left': 'ArrowLeft',
-          'right': 'ArrowRight',
-          'end': 'End',
-          'down': 'ArrowDown',
-          'pagedown': 'PageDown',
-          'ins': 'Insert',
-          'del': 'Delete',
-
-          // modifiers
-          'ctrl': 'ControlLeft',
-          'shift': 'ShiftLeft',
-          'alt': 'AltLeft',
-          'meta': 'MetaLeft',
-          /* eslint-enable @stylistic/quote-props */
-        };
-
-        const newKeys = keysOrig.flatMap((k) => {
-          if (k === 'plus') return ['shift', '='];
-          if (k === 'command') return ['meta'];
-          if (k === 'option') return ['alt'];
-          if (k === 'return') return ['enter'];
-          if (k === 'escape') return ['esc'];
-          return [k];
-        }).map((k) => {
-          const mapped = map[k.toLowerCase()];
-          assert.ok(mapped != null, `Unknown key: ${k}`);
-          return mapped;
-        });
-
-        return { keys: newKeys.join('+'), action };
-      } catch (err) {
-        logger.error('Failed to migrate old keyboard binding', keysStr, action, err);
-        return { keys: keysStr, action };
-      }
-    });
-    set('keyBindings', newBindings);
-
-    logger.info('Migrated config to version 2');
-    set('version', 2);
+    try {
+      store.store = migration.config as Config;
+      for (const section of migration.migratedSections) logger.info(`Migrated ${section}`);
+      if (migration.migratedSections.includes('keyBindings')) logger.info('Migrated config to version 2');
+    } catch (err) {
+      logger.error('Failed to save migrated config, keeping the previous config', err);
+    }
   }
 }

@@ -28,11 +28,18 @@ export default function WhatsNew() {
     setLastAppVersion(appVersion);
   }, [setLastAppVersion]);
 
-  const matchingVersions = useMemo(() => versions
-    .filter(({ version }) => semver.gt(version, initialLastAppVersion) && semver.lte(version, appVersion))
-    .toSorted(({ version: a }, { version: b }) => semver.compare(b, a)), [initialLastAppVersion]);
+  // The config can come from another build (for example a newer portable build while running an
+  // older store build). Only show versions that are actually older than the running version.
+  const shouldShowWhatsNew = semver.valid(initialLastAppVersion) != null && semver.gt(appVersion, initialLastAppVersion);
 
-  if (initialLastAppVersion === appVersion) return null;
+  const matchingVersions = useMemo(() => {
+    if (semver.valid(initialLastAppVersion) == null) return [];
+    return versions
+      .filter(({ version }) => semver.gt(version, initialLastAppVersion) && semver.lte(version, appVersion))
+      .toSorted(({ version: a }, { version: b }) => semver.compare(b, a));
+  }, [initialLastAppVersion]);
+
+  if (!shouldShowWhatsNew) return null;
 
   return (
     <Dialog.Root defaultOpen>
