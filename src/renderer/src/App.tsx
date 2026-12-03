@@ -25,6 +25,7 @@ import useFileFormatState from './hooks/useFileFormatState';
 import useFrameCapture from './hooks/useFrameCapture';
 import useSegments from './hooks/useSegments';
 import useDirectoryAccess from './hooks/useDirectoryAccess';
+import useBatchTasks from './hooks/useBatchTasks';
 
 import type { UserSettingsContextType, AppContextType, SegColorsContextType } from './contexts';
 import { UserSettingsContext, SegColorsContext, AppContext } from './contexts';
@@ -99,10 +100,11 @@ import { generateCutFileNames as generateCutFileNamesRaw, generateCutMergedFileN
 import { rightBarWidth, leftBarWidth, ffmpegExtractWindow, zoomMax } from './util/constants';
 import BigWaveform from './components/BigWaveform';
 
-import type { BatchFile, Chapter, EdlExportType, EdlFileType, EdlImportType, FfmpegCommandLog, FilesMeta, FileStats, ParamsByFile, PlaybackMode, SegmentBase, SegmentColorIndex, SegmentTags, StateSegment, TunerType } from './types';
+import type { Chapter, EdlExportType, EdlFileType, EdlImportType, FfmpegCommandLog, FilesMeta, FileStats, ParamsByFile, PlaybackMode, SegmentBase, SegmentColorIndex, SegmentTags, StateSegment, TunerType } from './types';
 import { goToTimecodeDirectArgsSchema } from './types';
 import type { CaptureFormat, KeyboardAction, ApiActionRequest } from '../../common/types.js';
 import { openFilesActionArgsSchema } from '../../common/types.js';
+import type { BatchTask } from '../../common/batchTasks.js';
 import type { FFprobeChapter, FFprobeStream } from '../../common/ffprobe.js';
 import { parseFfprobeDuration } from '../../common/util.js';
 
@@ -189,7 +191,17 @@ function App() {
   const incrementMediaSourceQuality = useCallback(() => setMediaSourceQuality((v) => (v + 1) % mediaSourceQualities.length), []);
 
   // Batch state / concat files
-  const [batchFiles, setBatchFiles] = useState<BatchFile[]>([]);
+  const {
+    batchTasks: batchFiles,
+    addBatchPaths,
+    reorderBatchTaskList,
+    removeBatchTaskFromList,
+    clearBatchTaskList,
+    markBatchRunning,
+    markBatchCompleted,
+    markBatchFailed,
+    markBatchPending,
+  } = useBatchTasks();
   const [selectedBatchFiles, setSelectedBatchFiles] = useState<string[]>([]);
 
   const allUserSettings = useUserSettingsRoot();
@@ -829,23 +841,27 @@ function App() {
 
   const closeBatch = useCallback(async () => {
     if (askBeforeClose && !(await confirmDialog({ focusConfirm: true, description: i18n.t('Are you sure you want to close the loaded batch of files?') }))) return;
-    setBatchFiles([]);
+    clearBatchTaskList();
     setSelectedBatchFiles([]);
-  }, [askBeforeClose, confirmDialog]);
+  }, [askBeforeClose, confirmDialog, clearBatchTaskList]);
 
   const batchListRemoveFile = useCallback((path: string | undefined) => {
-    setBatchFiles((existingBatch) => {
-      const index = existingBatch.findIndex((existingFile) => existingFile.path === path);
-      if (index === -1) return existingBatch;
-      const newBatch = [...existingBatch];
-      newBatch.splice(index, 1);
-      const newItemAtIndex = newBatch[index];
-      if (newItemAtIndex != null) setSelectedBatchFiles([newItemAtIndex.path]);
-      else if (newBatch.length > 0) setSelectedBatchFiles([newBatch[0]!.path]);
-      else setSelectedBatchFiles([]);
-      return newBatch;
-    });
-  }, []);
+    if (path == null) return;
+    const index = batchFiles.findIndex((existingFile) => existingFile.path === path);
+    if (index === -1) return;
+
+    const newBatch = batchFiles.filter((existingFile) => existingFile.path !== path);
+    removeBatchTaskFromList(path);
+
+    const newItemAtIndex = newBatch[index];
+    if (newItemAtIndex != null) setSelectedBatchFiles([newItemAtIndex.path]);
+    else if (newBatch.length > 0) setSelectedBatchFiles([newBatch[0]!.path]);
+    else setSelectedBatchFiles([]);
+  }, [batchFiles, removeBatchTaskFromList]);
+
+  const handleBatchFilesReorder = useCallback((nextBatchFiles: BatchTask[]) => {
+    reorderBatchTaskList(nextBatchFiles.map((batchFile) => batchFile.path));
+  }, [reorderBatchTaskList]);
 
   const commonSettings = useMemo(() => {
     const { keyBindings: _keyBindings, ...rest } = allUserSettings.settings;
@@ -1077,6 +1093,7 @@ function App() {
     setExportConfirmOpen(false);
 
     if (workingRef.current) return;
+    markBatchRunning(filePath);
     try {
       setWorking({ text: i18n.t('Exporting') });
 
@@ -1086,6 +1103,7 @@ function App() {
         const sortedSegments = sortSegments(segmentsOrInverse.selected);
         if (hasAnySegmentOverlap(sortedSegments)) {
           errorToast(i18n.t('Make sure you have no overlapping segments.'));
+          markBatchFailed(filePath, new Error(i18n.t('Make sure you have no overlapping segments.')));
           return;
         }
         // matroska supports gaps, so we can use segments directly
@@ -1224,10 +1242,16 @@ function App() {
       setCurrentFileExportCount((c) => c + 1);
 
       emitEvent({ eventName: 'export-complete', paths: exportedPaths });
+      markBatchCompleted(filePath, { outputPaths: exportedPaths });
     } catch (err) {
       emitEvent({ eventName: 'export-complete' });
 
-      if (isAbortedError(err)) return;
+      if (isAbortedError(err)) {
+        markBatchPending(filePath);
+        return;
+      }
+
+      markBatchFailed(filePath, err);
 
       showOsNotification(i18n.t('Failed to export'));
 
@@ -1260,7 +1284,7 @@ function App() {
       setWorking(undefined);
       setProgress(undefined);
     }
-  }, [filePath, numStreamsToCopy, haveInvalidSegs, workingRef, setWorking, segmentsToChaptersOnly, cutFileTemplateOrDefault, generateCutFileNames, cutMultiple, outputDir, customOutDir, fileFormat, fileDuration, isRotationSet, effectiveRotation, copyFileStreams, allFilesMeta, keyframeCut, segmentsToExport, shortestFlag, ffmpegExperimental, preserveMetadata, preserveMetadataOnMerge, preserveMovData, preserveChapters, movFastStart, avoidNegativeTs, paramsByFile, detectedFps, willMerge, enableOverwriteOutput, exportConfirmEnabled, mainFileFormat, mainStreams, exportExtraStreams, areWeCutting, simpleMode, prefersReducedMotion, cleanupChoices, hideAllNotifications, segmentsOrInverse.selected, t, cutMergedFileTemplateOrDefault, segmentsToChapters, invertCutSegments, generateCutMergedFileNames, concatCutSegments, autoDeleteMergedSegments, tryDeleteFiles, nonCopiedExtraStreams, extractStreams, askForCleanupChoices, cleanupFiles, showOsNotification, openCutFinishedDialog, handleExportFailed]);
+  }, [filePath, numStreamsToCopy, haveInvalidSegs, workingRef, setWorking, segmentsToChaptersOnly, cutFileTemplateOrDefault, generateCutFileNames, cutMultiple, outputDir, customOutDir, fileFormat, fileDuration, isRotationSet, effectiveRotation, copyFileStreams, allFilesMeta, keyframeCut, segmentsToExport, shortestFlag, ffmpegExperimental, preserveMetadata, preserveMetadataOnMerge, preserveMovData, preserveChapters, movFastStart, avoidNegativeTs, paramsByFile, detectedFps, willMerge, enableOverwriteOutput, exportConfirmEnabled, mainFileFormat, mainStreams, exportExtraStreams, areWeCutting, simpleMode, prefersReducedMotion, cleanupChoices, hideAllNotifications, segmentsOrInverse.selected, t, cutMergedFileTemplateOrDefault, segmentsToChapters, invertCutSegments, generateCutMergedFileNames, concatCutSegments, autoDeleteMergedSegments, tryDeleteFiles, nonCopiedExtraStreams, extractStreams, askForCleanupChoices, cleanupFiles, showOsNotification, openCutFinishedDialog, handleExportFailed, markBatchRunning, markBatchCompleted, markBatchFailed, markBatchPending]);
 
   const onExportPress = useCallback(async () => {
     if (!filePath) return;
@@ -1272,6 +1296,27 @@ function App() {
       setStreamsSelectorShown(false);
     }
   }, [filePath, exportConfirmEnabled, exportConfirmOpen, onExportConfirm]);
+
+  // Retry actions can be invoked from the batch list after an async file load;
+  // always call the latest export handler so it uses the newly loaded state.
+  const filePathRef = useRef(filePath);
+  const onExportPressRef = useRef(onExportPress);
+  useEffect(() => {
+    filePathRef.current = filePath;
+  }, [filePath]);
+  useEffect(() => {
+    onExportPressRef.current = onExportPress;
+  }, [onExportPress]);
+
+  const waitForBatchFilePath = useCallback(async (path: string, timeoutMs = 15_000) => {
+    const startedAt = Date.now();
+    while (filePathRef.current !== path) {
+      if (Date.now() - startedAt > timeoutMs) throw new Error(i18n.t('The media you tried to open does not exist'));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    // Let React flush the state/effects associated with the newly opened file.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }, []);
 
   const captureSnapshot = useCallback(async () => {
     if (!filePath || workingRef.current) return;
@@ -1657,6 +1702,32 @@ function App() {
     else setSelectedBatchFiles([path]);
   }, [batchOpenSingleFile, selectedBatchFiles]);
 
+  const onBatchTaskRetry = useCallback(async (path: string) => {
+    if (workingRef.current) return;
+    markBatchPending(path);
+    setSelectedBatchFiles([path]);
+    try {
+      if (filePathRef.current !== path) {
+        await batchOpenSingleFile(path);
+        await waitForBatchFilePath(path);
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      // With export confirmation enabled this opens the confirmation dialog;
+      // otherwise it starts the export immediately with the loaded file's settings.
+      await onExportPressRef.current();
+    } catch (err) {
+      console.error('Batch task retry failed', err);
+      markBatchFailed(path, err);
+    }
+  }, [workingRef, markBatchPending, batchOpenSingleFile, waitForBatchFilePath, markBatchFailed]);
+
+  const onRetryFailedBatchTasks = useCallback(() => {
+    const firstFailedTask = batchFiles.find((batchFile) => batchFile.status === 'failed');
+    if (firstFailedTask == null || workingRef.current) return;
+    void onBatchTaskRetry(firstFailedTask.path);
+  }, [batchFiles, workingRef, onBatchTaskRetry]);
+
   const goToTimecode = useCallback(async () => {
     if (!filePath) return;
     const timecode = await promptTimecode({
@@ -1814,21 +1885,10 @@ function App() {
   }, [addStreamSourceFile, captureFormat, captureFrameFromFfmpeg, captureFrameQuality, customOutDir, filePath, getRelevantTime, showNotification, updateStreamParams, withErrorHandling]);
 
   const batchLoadPaths = useCallback((newPaths: string[], append?: boolean) => {
-    setBatchFiles((existingFiles) => {
-      const mapPathsToFiles = (paths: string[]) => paths.map((path) => ({ path, name: basename(path) }));
-      if (append) {
-        const newUniquePaths = newPaths.filter((newPath) => existingFiles.every(({ path: existingPath }) => newPath !== existingPath));
-        const [firstNewUniquePath] = newUniquePaths;
-        if (firstNewUniquePath == null) return existingFiles;
-        setSelectedBatchFiles([firstNewUniquePath]);
-        return [...existingFiles, ...mapPathsToFiles(newUniquePaths)];
-      }
-      const [firstNewPath] = newPaths;
-      invariant(firstNewPath != null);
-      setSelectedBatchFiles([firstNewPath]);
-      return mapPathsToFiles(newPaths);
-    });
-  }, []);
+    const { added } = addBatchPaths(newPaths, { append: append ?? true });
+    const [firstAddedPath] = added;
+    if (firstAddedPath != null) setSelectedBatchFiles([firstAddedPath.path]);
+  }, [addBatchPaths]);
 
   const userOpenFiles = useCallback(async (newFilePathsIn?: string[]) => {
     await withErrorHandling(async () => {
@@ -2555,12 +2615,14 @@ function App() {
                         filePath={filePath}
                         width={leftBarWidth}
                         batchFiles={batchFiles}
-                        setBatchFiles={setBatchFiles}
+                        onReorderBatchFiles={handleBatchFilesReorder}
                         onBatchFileSelect={onBatchFileSelect}
                         batchListRemoveFile={batchListRemoveFile}
                         closeBatch={closeBatch}
                         onMergeFilesClick={concatBatch}
                         onBatchConvertToSupportedFormatClick={convertFormatBatch}
+                        onRetryBatchTask={onBatchTaskRetry}
+                        onRetryFailedBatchTasks={onRetryFailedBatchTasks}
                         onDrop={handleBatchFilesDrop}
                       />
                     )}

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { BATCH_TASK_STATUSES } from './batchTasks.ts';
 import { langNames } from './i18n.ts';
 import type { SupportedLanguage } from './i18n.ts';
 
@@ -47,9 +48,26 @@ export type WaveformMode = z.infer<typeof waveformModeSchema>;
 
 export const enableImportChaptersSchema = z.enum(['always', 'never', 'ask']);
 export type EnableImportChapters = z.infer<typeof enableImportChaptersSchema>;
+
+export const batchTaskSchema = z.object({
+  id: z.string().min(1),
+  path: z.string().min(1),
+  name: z.string(),
+  status: z.enum(BATCH_TASK_STATUSES),
+  attempts: z.number().int().nonnegative(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  startedAt: z.number().optional(),
+  completedAt: z.number().optional(),
+  error: z.string().optional(),
+  outputPaths: z.string().array().optional(),
+});
+export const batchTasksSchema = batchTaskSchema.array();
+export type ConfigBatchTask = z.infer<typeof batchTaskSchema>;
 export const configSchema = z.object({
   version: z.number(),
   lastAppVersion: z.string(),
+  batchTasks: batchTasksSchema,
   captureFormat: captureFormatSchema,
   enableCustomOutDir: z.boolean(),
   recentCustomOutDirs: z.string().array(),

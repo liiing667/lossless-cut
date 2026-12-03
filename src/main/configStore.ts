@@ -98,6 +98,7 @@ const defaultKeyBindings: KeyBinding[] = [
 const defaults: Config = {
   version: 2,
   lastAppVersion: app.getVersion(),
+  batchTasks: [],
   captureFormat: 'jpeg',
   enableCustomOutDir: false,
   recentCustomOutDirs: [],

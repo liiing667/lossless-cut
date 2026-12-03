@@ -2,7 +2,7 @@ import type { DragEventHandler } from 'react';
 import { memo, useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'motion/react';
-import { FaTimes, FaHatWizard, FaSortAlphaDown, FaSortAlphaUp } from 'react-icons/fa';
+import { FaCheck, FaExclamationTriangle, FaTimes, FaHatWizard, FaSortAlphaDown, FaSortAlphaUp, FaRedo } from 'react-icons/fa';
 import { AiOutlineMergeCells } from 'react-icons/ai';
 import type { DragEndEvent, DragStartEvent, UniqueIdentifier } from '@dnd-kit/core';
 import { DndContext, closestCenter, PointerSensor, useSensor, useSensors, DragOverlay } from '@dnd-kit/core';
@@ -11,7 +11,8 @@ import { restrictToVerticalAxis } from '@dnd-kit/modifiers';
 
 import BatchFile from './BatchFile';
 import { controlsBackground, darkModeTransition, primaryColor } from '../colors';
-import type { BatchFile as BatchFileType } from '../types';
+import { getBatchTaskCounts } from '../../common/batchTasks.js';
+import type { BatchTask } from '../../common/batchTasks.js';
 import useUserSettings from '../hooks/useUserSettings';
 
 
@@ -22,17 +23,19 @@ const iconStyle = {
   padding: '.2em .3em',
 };
 
-function BatchFilesList({ selectedBatchFiles, filePath, width, batchFiles, setBatchFiles, onBatchFileSelect, batchListRemoveFile, closeBatch, onMergeFilesClick, onBatchConvertToSupportedFormatClick, onDrop }: {
+function BatchFilesList({ selectedBatchFiles, filePath, width, batchFiles, onReorderBatchFiles, onBatchFileSelect, batchListRemoveFile, closeBatch, onMergeFilesClick, onBatchConvertToSupportedFormatClick, onRetryBatchTask, onRetryFailedBatchTasks, onDrop }: {
   selectedBatchFiles: string[],
   filePath: string | undefined,
   width: number,
-  batchFiles: BatchFileType[],
-  setBatchFiles: (f: BatchFileType[]) => void,
+  batchFiles: BatchTask[],
+  onReorderBatchFiles: (f: BatchTask[]) => void,
   onBatchFileSelect: (f: string) => void,
   batchListRemoveFile: (path: string | undefined) => void,
   closeBatch: () => void,
   onMergeFilesClick: () => void,
   onBatchConvertToSupportedFormatClick: () => void,
+  onRetryBatchTask: (path: string) => void,
+  onRetryFailedBatchTasks: () => void,
   onDrop: DragEventHandler<HTMLDivElement>,
 }) {
   const { t } = useTranslation();
@@ -42,6 +45,8 @@ function BatchFilesList({ selectedBatchFiles, filePath, width, batchFiles, setBa
   const [draggingId, setDraggingId] = useState<UniqueIdentifier | undefined>();
 
   const sortableList = batchFiles.map((batchFile) => ({ id: batchFile.path, batchFile }));
+  const taskCounts = useMemo(() => getBatchTaskCounts(batchFiles), [batchFiles]);
+  const hasFailedTasks = taskCounts.failed > 0;
 
   const onSortClick = useCallback(() => {
     const newSortDesc = sortDesc == null ? false : !sortDesc;
@@ -49,9 +54,9 @@ function BatchFilesList({ selectedBatchFiles, filePath, width, batchFiles, setBa
     const order = newSortDesc ? -1 : 1;
     // natural language sort (numeric) https://github.com/mifi/lossless-cut/issues/844
     sortedFiles.sort((a, b) => order * a.name.localeCompare(b.name, 'en-US', { numeric: true }));
-    setBatchFiles(sortedFiles);
+    onReorderBatchFiles(sortedFiles);
     setSortDesc(newSortDesc);
-  }, [batchFiles, setBatchFiles, sortDesc]);
+  }, [batchFiles, onReorderBatchFiles, sortDesc]);
 
   const SortIcon = sortDesc ? FaSortAlphaDown : FaSortAlphaUp;
 
@@ -65,7 +70,7 @@ function BatchFilesList({ selectedBatchFiles, filePath, width, batchFiles, setBa
     setDraggingId(event.active.id);
   };
 
-  const handleDragEnd = (event: DragEndEvent) => {
+  const handleDragEnd = useCallback((event: DragEndEvent) => {
     setDraggingId(undefined);
     const { active, over } = event;
     if (over != null && active.id !== over?.id) {
@@ -73,9 +78,9 @@ function BatchFilesList({ selectedBatchFiles, filePath, width, batchFiles, setBa
       const oldIndex = ids.indexOf(active.id as string);
       const newIndex = ids.indexOf(over.id as string);
       const newList = arrayMove(sortableList, oldIndex, newIndex);
-      setBatchFiles(newList.map((item) => item.batchFile));
+      onReorderBatchFiles(newList.map((item) => item.batchFile));
     }
-  };
+  }, [onReorderBatchFiles, sortableList]);
 
   const draggingFile = useMemo(() => sortableList.find((s) => s.id === draggingId), [sortableList, draggingId]);
 
@@ -90,8 +95,23 @@ function BatchFilesList({ selectedBatchFiles, filePath, width, batchFiles, setBa
       onDrop={onDrop}
     >
       <div style={{ paddingBottom: '.5em', paddingTop: 0, paddingLeft: '.5em', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: '.2em' }}>
-        <div style={{ fontSize: '.8em' }}>{t('Batch file list')}{batchFiles.length > 0 && ` (${batchFiles.length})`}</div>
+        <div style={{ fontSize: '.8em', display: 'flex', alignItems: 'center', gap: '.45em', whiteSpace: 'nowrap' }}>
+          <span>{t('Batch file list')}{batchFiles.length > 0 && ` (${batchFiles.length})`}</span>
+          {taskCounts.completed > 0 && (
+            <span title={t('Batch export completed')} style={{ color: 'var(--green-11)', display: 'inline-flex', alignItems: 'center', gap: '.15em' }}>
+              <FaCheck />{taskCounts.completed}
+            </span>
+          )}
+          {taskCounts.failed > 0 && (
+            <span title={t('Retry failed items')} style={{ color: 'var(--red-11)', display: 'inline-flex', alignItems: 'center', gap: '.15em' }}>
+              <FaExclamationTriangle />{taskCounts.failed}
+            </span>
+          )}
+        </div>
         <div style={{ flexGrow: 1 }} />
+        {hasFailedTasks && (
+          <FaRedo role="button" title={t('Retry failed items')} style={{ ...iconStyle, color: 'var(--red-11)' }} onClick={onRetryFailedBatchTasks} />
+        )}
         <FaHatWizard role="button" title={`${t('Convert to supported format')}...`} style={iconStyle} onClick={onBatchConvertToSupportedFormatClick} />
         <SortIcon role="button" title={t('Sort items')} style={iconStyle} onClick={onSortClick} />
         <AiOutlineMergeCells className={simpleMode ? 'export-animation' : undefined} role="button" title={`${t('Merge/concatenate files')}...`} style={{ ...iconStyle, color: 'white', background: primaryColor, borderRadius: '.5em' }} onClick={onMergeFilesClick} />
@@ -101,14 +121,26 @@ function BatchFilesList({ selectedBatchFiles, filePath, width, batchFiles, setBa
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd} onDragStart={handleDragStart} modifiers={[restrictToVerticalAxis]}>
         <SortableContext items={sortableList} strategy={verticalListSortingStrategy}>
           <div style={{ overflowX: 'hidden', overflowY: 'auto' }}>
-            {sortableList.map(({ batchFile: { path, name } }, index) => (
-              <BatchFile key={path} index={index} path={path} name={name} isSelected={selectedBatchFiles.includes(path)} isOpen={filePath === path} onSelect={onBatchFileSelect} onDelete={batchListRemoveFile} />
+            {sortableList.map(({ batchFile }, index) => (
+              <BatchFile
+                key={batchFile.path}
+                index={index}
+                path={batchFile.path}
+                name={batchFile.name}
+                status={batchFile.status}
+                error={batchFile.error}
+                isSelected={selectedBatchFiles.includes(batchFile.path)}
+                isOpen={filePath === batchFile.path}
+                onSelect={onBatchFileSelect}
+                onDelete={batchListRemoveFile}
+                onRetry={onRetryBatchTask}
+              />
             ))}
           </div>
         </SortableContext>
 
         <DragOverlay>
-          {draggingFile ? <BatchFile dragging index={sortableList.indexOf(draggingFile)} path={draggingFile.batchFile.path} name={draggingFile.batchFile.name} /> : null}
+          {draggingFile ? <BatchFile dragging index={sortableList.indexOf(draggingFile)} path={draggingFile.batchFile.path} name={draggingFile.batchFile.name} status={draggingFile.batchFile.status} /> : null}
         </DragOverlay>
       </DndContext>
     </motion.div>

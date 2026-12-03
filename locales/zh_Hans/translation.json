@@ -1143,5 +1143,10 @@
   "Value must be shorter than total duration ({{totalDuration}})": "数值必须小于总时长（{{totalDuration}}）",
   "Width": "宽度",
   "You are in simple mode, meaning some functionality has been simplified or hidden.": "你现在处于简单模式，这意味着有些功能被简化或隐藏了。",
-  "You have configured a custom FFmpeg directory. You may change or reset it in Settings.": "你已经配置了自定义的 FFmpeg 目录。你可以在设置中更改或重置它。"
+  "You have configured a custom FFmpeg directory. You may change or reset it in Settings.": "你已经配置了自定义的 FFmpeg 目录。你可以在设置中更改或重置它。",
+  "Batch export completed": "批次导出已完成",
+  "Retry failed item": "重试失败项",
+  "Retry failed items": "重试失败项",
+  "Unable to save the batch list. Check that the application data directory is writable.": "无法保存批次列表，请检查应用数据目录是否可写。",
+  "Waiting to export": "等待导出"
 }
