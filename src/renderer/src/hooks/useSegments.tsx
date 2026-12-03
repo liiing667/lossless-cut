@@ -1,6 +1,5 @@
 import type { RefObject, SubmitEvent } from 'react';
 import { useCallback, useRef, useMemo, useState, useEffect } from 'react';
-import { useStateWithHistory } from 'react-use/lib/useStateWithHistory';
 import i18n from 'i18next';
 import pMap from 'p-map';
 import invariant from 'tiny-invariant';
@@ -33,6 +32,7 @@ import { editSegmentByExpressionHelpUrl, selectSegmentByExpressionHelpUrl } from
 import type { Segment as ScopeSegment } from '../../../common/userTypes';
 import type { FfmpegHwAccel } from '../../../common/types';
 import mainApi from '../mainApi';
+import useStateWithHistory, { type StateHistorySnapshot } from './useStateWithHistory';
 
 const remote = window.require('@electron/remote');
 const { ffmpeg: { blackDetect, silenceDetect } } = remote.require('./index.js');
@@ -85,10 +85,28 @@ function useSegments({ filePath, workingRef, setWorking, setProgress, videoStrea
     return addSegmentColorIndex(createSegment(segment), segColorCounterRef.current);
   }, [setSegColorCounter]);
 
-  const [cutSegments, setCutSegments, cutSegmentsHistory] = useStateWithHistory<StateSegment[], StateSegment[]>(
+  const [cutSegments, setCutSegments, cutSegmentsHistory] = useStateWithHistory<StateSegment[]>(
     [],
     100,
   );
+
+  // Keep one undo history per opened file, so that switching to another file and back
+  // doesn't lose the file's undo history. The stashed state is also the most recent known-good
+  // state of the file's segments, in case auto-saving the project file failed.
+  const cutSegmentsHistoryByFileRef = useRef(new Map<string, StateHistorySnapshot<StateSegment[]>>());
+
+  useEffect(() => {
+    if (filePath != null) {
+      cutSegmentsHistoryByFileRef.current.set(filePath, cutSegmentsHistory.snapshot);
+    }
+  }, [filePath, cutSegmentsHistory.snapshot]);
+
+  const { restoreSnapshot: restoreCutSegmentsSnapshot } = cutSegmentsHistory;
+
+  const restoreCutSegmentsHistory = useCallback((fp: string) => {
+    const stashed = cutSegmentsHistoryByFileRef.current.get(fp);
+    if (stashed != null) restoreCutSegmentsSnapshot(stashed);
+  }, [restoreCutSegmentsSnapshot]);
 
   const [currentSegIndex, setCurrentSegIndex] = useState(0);
 
@@ -958,6 +976,7 @@ function useSegments({ filePath, workingRef, setWorking, setProgress, videoStrea
   return {
     cutSegments,
     cutSegmentsHistory,
+    restoreCutSegmentsHistory,
     createSegmentsFromKeyframes,
     shuffleSegments,
     detectBlackScenes,

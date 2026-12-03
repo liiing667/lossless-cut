@@ -35,7 +35,7 @@ Lossless cuts can only start at a keyframe, so a cut starts at the keyframe befo
 - Export segments as CSV, TSV/TXT, SRT subtitles or YouTube chapter timestamps
 - Turn segments into chapters in an otherwise unmodified file ("Segments to chapters" export mode)
 - Segments are saved per file in a project file (`.llc`)
-- Undo/redo of segment changes
+- Undo/redo of segment changes, with a separate undo history kept for each file opened during the session
 
 ## Merging
 
